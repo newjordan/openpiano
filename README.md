@@ -20,6 +20,8 @@ Drop a Standard MIDI File into the window, or pick from 332 built-in classical p
 
 Nothing leaves your machine. MIDI parsing, fingering planning, audio synthesis, and even 4K video export happen locally in your browser.
 
+> **Hands-Research Fork (`newjordan/openpiano`)**: This MIT-licensed fork of [`qiao/openpiano`](https://github.com/qiao/openpiano) integrates articulated piano-hand kinematics from [`newjordan/hands-research-oss`](https://github.com/newjordan/hands-research-oss) — contact-aware distal arch coupling, natural white-key depth settling, and quiet free-digit composure (also submitted upstream in [`qiao/openpiano#4`](https://github.com/qiao/openpiano/pull/4)).
+
 ---
 
 ## Highlights
