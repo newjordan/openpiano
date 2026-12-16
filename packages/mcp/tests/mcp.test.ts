@@ -292,3 +292,47 @@ test('BridgeHub blocks cross-origin CSRF on /rpc, allows openpiano.net on /ws, a
     await hub.close()
   }
 })
+
+test('BridgeHub static server applies immutable cache, MIME, and COOP/COEP headers', async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const tempDist = mkdtempSync(join(tmpdir(), 'openpiano-static-'))
+  try {
+    mkdirSync(join(tempDist, 'assets'), { recursive: true })
+    mkdirSync(join(tempDist, 'music/grand'), { recursive: true })
+    writeFileSync(join(tempDist, 'index.html'), '<!doctype html><html></html>')
+    writeFileSync(join(tempDist, 'assets/app-1234.js'), 'export const x = 1')
+    writeFileSync(join(tempDist, 'assets/worker-1234.wasm'), Buffer.from([0x00, 0x61, 0x73, 0x6d]))
+    writeFileSync(join(tempDist, 'music/grand/102-1.flac'), 'fLaC')
+
+    const hub = new BridgeHub({ host: '127.0.0.1', port: 0, staticDir: tempDist })
+    await hub.start()
+    try {
+      const home = await fetch(`http://127.0.0.1:${hub.port}/`)
+      assert.equal(home.status, 200)
+      assert.equal(home.headers.get('cache-control'), 'no-cache')
+      assert.equal(home.headers.get('cross-origin-opener-policy'), 'same-origin')
+      assert.equal(home.headers.get('cross-origin-embedder-policy'), 'credentialless')
+      assert.equal(home.headers.get('x-content-type-options'), 'nosniff')
+
+      const js = await fetch(`http://127.0.0.1:${hub.port}/assets/app-1234.js`)
+      assert.equal(js.status, 200)
+      assert.equal(js.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+
+      const wasm = await fetch(`http://127.0.0.1:${hub.port}/assets/worker-1234.wasm`)
+      assert.equal(wasm.status, 200)
+      assert.equal(wasm.headers.get('content-type'), 'application/wasm')
+      assert.equal(wasm.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+
+      const flac = await fetch(`http://127.0.0.1:${hub.port}/music/grand/102-1.flac`)
+      assert.equal(flac.status, 200)
+      assert.equal(flac.headers.get('content-type'), 'audio/flac')
+      assert.equal(flac.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+    } finally {
+      await hub.close()
+    }
+  } finally {
+    rmSync(tempDist, { recursive: true, force: true })
+  }
+})

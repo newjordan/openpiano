@@ -4,8 +4,10 @@ export {
   brakedPhase,
   naturalWhiteKeyDepth,
   quietFreeTarget,
+  resolveReachEnvelope,
   tangentLift,
 } from './composure'
+export type { ReachBound } from './composure'
 export { clonePoseSnapshot, createPoseSnapshot, HandPose, Performer } from './performer'
 export type { PoseSnapshot } from './performer'
 export { Director, labels } from './director'

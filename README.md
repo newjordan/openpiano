@@ -20,7 +20,7 @@ Drop a Standard MIDI File into the window, or pick from 332 built-in classical p
 
 Nothing leaves your machine. MIDI parsing, fingering planning, audio synthesis, and even 4K video export happen locally in your browser.
 
-> **Hands-Research Fork (`newjordan/openpiano`)**: This MIT-licensed fork of [`qiao/openpiano`](https://github.com/qiao/openpiano) integrates articulated piano-hand kinematics from [`newjordan/hands-research-oss`](https://github.com/newjordan/hands-research-oss) — contact-aware distal arch coupling, natural white-key depth settling, and quiet free-digit composure (also submitted upstream in [`qiao/openpiano#4`](https://github.com/qiao/openpiano/pull/4)).
+> **Hands-Research Fork (`newjordan/openpiano`)**: This MIT-licensed fork of [`qiao/openpiano`](https://github.com/qiao/openpiano) integrates articulated piano-hand kinematics from [`newjordan/hands-research-oss`](https://github.com/newjordan/hands-research-oss) — contact-aware distal arch coupling, convex reach-envelope phrase resolution, natural white-key depth settling, leap-damped wrist/pad motion, inter-hand thumb clearance, and quiet free-digit composure (original composure work also submitted upstream in [`qiao/openpiano#4`](https://github.com/qiao/openpiano/pull/4)), alongside production static serving (`pnpm serve`).
 
 ---
 
@@ -232,8 +232,37 @@ pnpm check         # Strict TypeScript project-reference check across all packag
 pnpm test          # Unit tests for score, fingering, motion, audio, agent, and MCP
 pnpm test:browser  # Production build + full Playwright E2E, layout, WebMCP, and MCP suite
 pnpm build         # Static production build into dist/
-pnpm preview       # Serve dist/ locally
+pnpm preview       # Serve dist/ locally with Vite preview (127.0.0.1:4173)
+pnpm serve         # Serve dist/ with the dependency-free Node production server
 ```
+
+### Production Serving & Deployment
+
+Build the production bundle and start the standalone Node static server (`scripts/serve.mjs`):
+
+```sh
+pnpm build
+pnpm serve -- --host 0.0.0.0 --port 4173
+```
+
+You can also configure binding with `HOST` and `PORT` environment variables (defaults: `127.0.0.1` and `4173`).
+
+- **HTTP, Caching & Isolation Headers** (aligned across `scripts/serve.mjs`, `vite preview`, `@openpiano/mcp` `BridgeHub`, and `vercel.json`):
+  - `Cache-Control: public, max-age=31536000, immutable` on hashed `/assets/*` bundles and stage/music media (`/stage/*`, `/music/*`, `.wasm`, `.flac`, `.dat`, `.webp`, `.mid`, etc.).
+  - `Cache-Control: no-cache` with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless` on HTML documents for isolated high-resolution timers without blocking cross-origin assets.
+  - Explicit MIME types (`.wasm`, `.flac`, `.mid`, `.dat`, `.webp`, `.webmanifest`) and `X-Content-Type-Options: nosniff`; `scripts/serve.mjs` additionally handles `ETag` / `304`, gzip compression on compressible text/JSON assets, HTTP `Range` (`206 Partial Content`) streaming, SPA fallback (`/piece/*`, `/about`, `/docs`, `/contact`, `/privacy`), `GET /healthz`, and graceful `SIGINT`/`SIGTERM` shutdown.
+- **Bundle Chunking**: Vite (`apps/web/vite.config.ts`) splits `score-catalog`, `three-core`, `three-renderer`, `movie`, and `vendor` chunks cleanly out of the initial entry bundle.
+
+### Kinematics & Posture Benchmarks
+
+Measured across four classical repertoire pieces (both the first `<60s` window and the full piece; regression-locked in `packages/motion/tests/composure.test.ts`):
+
+| Piece     | Upright Straight-Post (`<60s` / Full) | Reversed Fingers (`<60s` / Full)   | Attack / Stem Errors (Full) |
+| --------- | ------------------------------------- | ---------------------------------- | --------------------------- |
+| `031.mid` | `0 → 0 (0.00%)` / `2 → 0 (0.00%)`     | `3 → 0 (0.00%)` / `24 → 7 (0.48%)` | `0 → 0` / `0 → 0`           |
+| `140.mid` | `1 → 0 (0.00%)` / `7 → 1 (0.08%)`     | `1 → 0 (0.00%)` / `7 → 3 (0.25%)`  | `1 → 0` / `0 → 0`           |
+| `194.mid` | `8 → 0 (0.00%)` / `27 → 4 (0.34%)`    | `5 → 0 (0.00%)` / `25 → 3 (0.26%)` | `4 → 3` / `0 → 0`           |
+| `195.mid` | `0 → 0 (0.00%)` / `17 → 0 (0.00%)`    | `5 → 0 (0.00%)` / `44 → 2 (0.24%)` | `2 → 0` / `0 → 0`           |
 
 <details>
 <summary><strong>Rebuilding 3D assets, soundfont, and classical library</strong></summary>

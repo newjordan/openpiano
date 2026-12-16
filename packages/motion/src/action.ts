@@ -1,6 +1,7 @@
 import { Vector3 } from 'three'
 import keys from './data/keys.json'
 import type { Hand, PlayedNote } from '@openpiano/score'
+import { resolveReachEnvelope } from './composure'
 
 export const limit = (x: number, a = 0, b = 1) => Math.max(a, Math.min(x, b))
 export const mix = (a: number, b: number, t: number) => a + (b - a) * t
@@ -57,11 +58,13 @@ export function prepare(notes: PlayedNote[]) {
   const keysDown: Strike[][] = keys.map(() => [])
   const events: Strike[] = []
   const last = new Map<string, Strike>()
+  const lastGroup = new Map<Hand, Strike[]>()
   for (const note of notes) {
     const key = keys[note.pitch - 21]
     const bucket = keysDown[note.pitch - 21]
     const other = bucket.at(-1)
     const before = last.get(note.hand + note.finger)
+    const group = lastGroup.get(note.hand)
     const start = note.time
     const n: Strike = {
       ...note,
@@ -85,9 +88,28 @@ export function prepare(notes: PlayedNote[]) {
         before.up = Math.min(before.up, before.release + gap * 0.29)
       }
     }
+    if (group && group[0].time < start - 0.035) {
+      // Allow a clean air release and arrival on wide sequential same-hand leaps so
+      // far-apart fingers do not overlap in key depression or stay pinned simultaneously.
+      for (const prevHand of group) {
+        if (prevHand.finger !== n.finger && prevHand.release < start - 0.01) {
+          const leap = Math.abs(prevHand.x - n.x)
+          if (leap > 110) {
+            const span = start - prevHand.time
+            prevHand.leave = Math.min(
+              prevHand.leave,
+              Math.max(prevHand.time + 0.004, prevHand.time + span * 0.42),
+            )
+            n.down = Math.min(start - 0.015, Math.max(n.down, prevHand.leave + 0.02))
+          }
+        }
+      }
+    }
     if (before) before.leave = Math.min(before.leave, before.up)
     if (other) other.leave = Math.min(other.leave, other.up)
     last.set(note.hand + note.finger, n)
+    if (!group || start - group[0].time >= 0.035) lastGroup.set(note.hand, [n])
+    else group.push(n)
     bucket.push(n)
     events.push(n)
   }
@@ -233,10 +255,11 @@ export class Part {
         if (n.finger === 5) this.place(n, limit(natural - 14, 22, 28))
         else this.place(n, Math.min(n.finger === 3 ? 35.5 : 38.5, natural))
       } else if (!n.dark) {
-        // Leave room for the outer edge of the thumb on a wide reach.
+        // Leave room for the outer edge of the thumb on a wide reach, and step
+        // slightly inward on deep black-key chords so the thumb stays uncramped.
         const reach = landing.position.x - n.x * this.side
         n.x -= 1.42 * this.side * ease((reach - 30) / 38)
-        n.touchZ = -4.7
+        n.touchZ = -4.7 - limit((68 - z) * 0.42, 0, 16) * (1 - ease((reach - 24) / 24))
       }
     }
   }
@@ -307,20 +330,23 @@ export class Part {
 
     // Two light Zhu-style phrase-smoothing passes over adjacent clusters so rapid runs and
     // black-key approaches anticipate smoothly instead of zigzagging note-by-note.
+    const soloCenter = clusters.map((c) => c.x)
     for (let pass = 0; pass < 2; pass++) {
       const nextX = clusters.map((c) => c.x)
       const nextZ = clusters.map((c) => c.z)
       for (let k = 0; k < clusters.length; k++) {
         const cur = clusters[k]
-        let wx = 1
-        let sumX = cur.x
+        const solo = cur.notes.length === 1 ? 0.35 : 0
+        let wx = 1 + solo
+        let sumX = cur.x + solo * soloCenter[k]
         let wz = 1
         let sumZ = cur.z
         if (k > 0) {
           const prev = clusters[k - 1]
           const dt = cur.time - prev.time
           if (dt < 0.38) {
-            const w = smoother(1 - dt / 0.38) * 0.28
+            const leapDamp = 1 - ease((Math.abs(prev.x - cur.x) - 55) / 75)
+            const w = smoother(1 - dt / 0.38) * 0.28 * leapDamp
             sumX += prev.x * w
             wx += w
           }
@@ -334,7 +360,8 @@ export class Part {
           const next = clusters[k + 1]
           const dt = next.time - cur.time
           if (dt < 0.42) {
-            const w = smoother(1 - dt / 0.42) * 0.34
+            const leapDamp = 1 - ease((Math.abs(next.x - cur.x) - 55) / 75)
+            const w = smoother(1 - dt / 0.42) * 0.34 * leapDamp
             sumX += next.x * w
             wx += w
           }
@@ -535,17 +562,21 @@ export class Part {
       }
     }
 
-    // Keep the wrist inside the feasible reach envelope of any simultaneously held voices.
-    let low = -Infinity
-    let high = Infinity
-    for (const n of recent) {
-      const gap = Math.max(n.down - t, t - n.release, 0)
-      const p = n.x * this.side
-      const move = (gap * 1.6) ** 2 * 1000
-      low = Math.max(low, p - reachMinOffset[n.finger - 1] - move)
-      high = Math.min(high, p - reachMaxOffset[n.finger - 1] + move)
+    // Keep the wrist inside the feasible reach envelope of active voices without
+    // letting non-overlapping future/past leaps drag a held finger out of reach.
+    if (recent.length > 0) {
+      const bounds = recent.map((n) => {
+        const gap = Math.max(n.down - t, t - n.release, 0)
+        const p = n.x * this.side
+        const move = (gap * 2.0) ** 2 * 1000
+        return {
+          low: p - reachMinOffset[n.finger - 1] - move,
+          high: p - reachMaxOffset[n.finger - 1] + move,
+          weight: Math.exp(-((gap / 0.032) ** 2)),
+        }
+      })
+      x = resolveReachEnvelope(x, bounds)
     }
-    if (Number.isFinite(low)) x = low <= high ? limit(x, low, high) : (low + high) / 2
 
     const idle = 1 - smoother(w / 0.55)
     const breath = Math.sin(t * 2.9 + this.side)
@@ -570,13 +601,13 @@ export class Part {
       recent,
       roll: roll - 0.238 * extension - 0.105 * thumb * (1 - across),
       pitch:
-        0.016 +
-        0.034 * raise -
-        0.021 * accent +
-        0.02 * breath +
-        0.05 * across +
-        0.099 * thumb +
-        0.072 * extension * inside,
+        0.012 +
+        0.026 * raise -
+        0.018 * accent +
+        0.014 * breath +
+        0.018 * across +
+        0.036 * thumb +
+        0.024 * extension * inside,
       yaw: limit((184 - x) * 0.00055, -0.24, 0.25) - 0.16 * across,
     }
   }

@@ -34,6 +34,7 @@
     "mcp:http": "node --import tsx packages/mcp/src/cli.ts --transport http",
     "build": "pnpm check && pnpm --filter @openpiano/web build",
     "preview": "pnpm --filter @openpiano/web preview",
+    "serve": "node scripts/serve.mjs",
     "check": "tsc -b && tsc -p tsconfig.tests.json --noEmit",
     "test": "pnpm -r --if-present test",
     "test:browser": "pnpm build && node tests/browser/smoke.mjs",

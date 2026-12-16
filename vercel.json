@@ -24,9 +24,23 @@
       "dest": "/api/mcp"
     },
     {
-      "src": "^/(assets/.*|music/grand/.*\\.flac|music/classics/.*\\.mid|stage/.*\\.(webp|dat))$",
+      "src": "^/(assets/.*|music/grand/.*\\.flac|music/classics/.*\\.mid|stage/.*\\.(webp|dat)|.*\\.wasm)$",
       "headers": {
         "Cache-Control": "public, max-age=31536000, immutable"
+      },
+      "continue": true
+    },
+    {
+      "src": "^/.*\\.wasm$",
+      "headers": {
+        "Content-Type": "application/wasm"
+      },
+      "continue": true
+    },
+    {
+      "src": "^/music/grand/.*\\.flac$",
+      "headers": {
+        "Content-Type": "audio/flac"
       },
       "continue": true
     },
@@ -68,6 +82,9 @@
     {
       "src": "^/$",
       "headers": {
+        "Cache-Control": "no-cache",
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Embedder-Policy": "credentialless",
         "Vary": "Accept",
         "Link": "</index.md>; rel=\"alternate\"; type=\"text/markdown\", </llms.txt>; rel=\"describedby\"; type=\"text/markdown\", </openapi.json>; rel=\"service-desc\"; type=\"application/json\", </sitemap.xml>; rel=\"sitemap\"; type=\"application/xml\", </.well-known/agent-card.json>; rel=\"service-meta\"; type=\"application/json\", </.well-known/mcp.json>; rel=\"service-desc\"; type=\"application/json\", </.well-known/api-catalog>; rel=\"api-catalog\"; type=\"application/linkset+json\""
       },
@@ -108,6 +125,9 @@
       "dest": "/$1/index.html",
       "headers": {
         "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-cache",
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Embedder-Policy": "credentialless",
         "Vary": "Accept"
       }
     },
@@ -121,7 +141,11 @@
     },
     {
       "src": "^/piece/(00[1-9]|0[1-9][0-9]|[12][0-9]{2}|3[0-2][0-9]|33[0-2])(?:-[a-z0-9-]+)?/?$",
-      "dest": "/api/piece?id=$1"
+      "dest": "/api/piece?id=$1",
+      "headers": {
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Embedder-Policy": "credentialless"
+      }
     },
     {
       "src": "^/_vercel/insights/(.*)$",

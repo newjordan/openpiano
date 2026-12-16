@@ -67,6 +67,55 @@ export function quietFreeTarget(
   return out
 }
 
+export interface ReachBound {
+  low: number
+  high: number
+  weight: number
+}
+
+/**
+ * Resolve a target lateral wrist position `x` against active and approaching
+ * finger reach bounds `[low, high]`.
+ *
+ * When all bounds share a non-empty intersection (`max(low) <= min(high)`),
+ * returns `limit(x, maxLow, minHigh)` directly. When non-overlapping notes
+ * conflict (`maxLow > minHigh`), minimizes the strictly convex penalty
+ * `eps * (u - x)^2 + sum_i w_i * dist(u, [low_i, high_i])^2` so active contacts
+ * (`weight = 1`) are never dragged out of reach by distant upcoming leaps.
+ */
+export function resolveReachEnvelope(x: number, bounds: readonly ReachBound[]): number {
+  if (bounds.length === 0) return x
+  let maxLow = -Infinity
+  let minHigh = Infinity
+  let lo = x
+  let hi = x
+  let maxW = 0
+  for (let i = 0; i < bounds.length; i++) {
+    const b = bounds[i]
+    if (b.low > maxLow) maxLow = b.low
+    if (b.high < minHigh) minHigh = b.high
+    if (b.low < lo) lo = b.low
+    if (b.high > hi) hi = b.high
+    if (b.weight > maxW) maxW = b.weight
+  }
+  if (maxLow <= minHigh) return limit(x, maxLow, minHigh)
+  const eps = 1e-5 * Math.max(1e-3, maxW)
+  lo -= 1
+  hi += 1
+  for (let iter = 0; iter < 32; iter++) {
+    const mid = 0.5 * (lo + hi)
+    let grad = eps * (mid - x)
+    for (let i = 0; i < bounds.length; i++) {
+      const b = bounds[i]
+      if (mid < b.low) grad += b.weight * (mid - b.low)
+      else if (mid > b.high) grad += b.weight * (mid - b.high)
+    }
+    if (grad < 0) lo = mid
+    else hi = mid
+  }
+  return 0.5 * (lo + hi)
+}
+
 /**
  * Compute a natural white-key depth target below the knuckle that avoids both
  * upright "post" fingers and reversed fingers (pad behind knuckle) while
@@ -80,14 +129,17 @@ export function naturalWhiteKeyDepth(
   reach: number,
   radius: number,
   currentTouchZ: number,
-  steepLimit = 1.05,
+  steepLimit = 0.85,
 ): number {
   const height = Math.max(4, knuckleY - radius)
   const sideways = Math.abs(keyX - knuckleX)
   const used = height * height + sideways * sideways
-  const maxByReach = Math.sqrt(Math.max(0, (reach * 0.92) ** 2 - used))
+  const maxByReach = Math.sqrt(Math.max(0, (reach * 0.89) ** 2 - used))
   const minBySlope = Math.sqrt(Math.max(0, (height / steepLimit) ** 2 - sideways * sideways))
   const depth = Math.min(Math.max(minBySlope, 10), maxByReach)
-  const deepest = mix(112, 48, ease((sideways - 14) / 18))
+  // When the knuckle is already deep over the keys (e.g., thumb on a black key),
+  // allow sideways fingers to enter the centered stem enough to avoid reversing behind the knuckle.
+  const lateralFloor = Math.max(48, Math.min(90, -knuckleZ + 4))
+  const deepest = mix(112, lateralFloor, ease((sideways - 14) / 18))
   return limit(depth - knuckleZ, -currentTouchZ, Math.max(-currentTouchZ, deepest))
 }

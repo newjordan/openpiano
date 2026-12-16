@@ -14,7 +14,13 @@ import {
   surface,
 } from './action'
 import type { Strike } from './action'
-import { anatomicalFlexRatio, brakedPhase, naturalWhiteKeyDepth, tangentLift } from './composure'
+import {
+  anatomicalFlexRatio,
+  brakedPhase,
+  naturalWhiteKeyDepth,
+  quietFreeTarget,
+  tangentLift,
+} from './composure'
 
 const digits = skeleton.map((points, i) => {
   const joints = points.map((p) => new Vector3(...p))
@@ -68,7 +74,7 @@ function goal(t: number, part: Part, i: number, wrist: Guide, base: Quaternion):
       // Stay over the key while it resets. The pad rises a few millimetres
       // above the moving keytop, then presses through the next attack.
       p.y += Math.min(5, (a + b) * 26) * lift
-      return { pos: p, pin: 1, event: a < b ? prev : next, touch: false }
+      return { pos: p, pin: 1 - 0.32 * lift, event: a < b ? prev : next, touch: false }
     }
     const leap = Math.min(11, Math.abs(prev.x - next.x) * 0.083)
     const pass =
@@ -105,22 +111,26 @@ function openHand(tips: Tip[]) {
       const gap = 17.2 - limit(Math.abs(a.pos.z - b.pos.z) - 5, 0, 10) * 0.51
       const push = gap - (b.pos.x - a.pos.x)
       if (push <= 0) continue
-      const freeA = 1 - a.pin,
-        freeB = 1 - b.pin
+      const freeA = (1 - a.pin) ** 1.1,
+        freeB = (1 - b.pin) ** 1.1
       if (freeA + freeB < 0.00001) continue
-      const factor = (0.85 * push) / Math.max(0.32, freeA + freeB)
+      const factor = (0.85 * push) / Math.max(0.45, freeA + freeB)
       a.pos.x -= factor * freeA
       b.pos.x += factor * freeB
     }
   }
-  // Oppose the thumb in depth. A lateral push changes sides as the wrist
-  // passes an anchored index finger and can make a free thumb snap across it.
+  // Smoothly oppose the free thumb in depth without self-compounding loops.
   const thumb = tips[0]
-  for (let i = 1; i <= 2; i++) {
-    const other = tips[i]
-    const dx = other.pos.x - thumb.pos.x
-    const tuck = ease((47 - dx) / 50) * ease((1 - thumb.pin) * 1.18)
-    thumb.pos.z += tuck * limit(other.pos.z + 29 - thumb.pos.z, 0, 57)
+  if (thumb.pin < 1) {
+    const thumbZ = thumb.pos.z
+    let zPush = 0
+    for (let i = 1; i <= 2; i++) {
+      const other = tips[i]
+      const dx = other.pos.x - thumb.pos.x
+      const tuck = ease((47 - dx) / 50) * ease((1 - thumb.pin) * 1.18)
+      zPush = Math.max(zPush, tuck * limit(other.pos.z + 29 - thumbZ, 0, 57))
+    }
+    thumb.pos.z = thumbZ + zPush
   }
 }
 
@@ -206,7 +216,7 @@ function steer(part: Part, t: number): Guide {
   const anchors = []
   for (const n of wrist.recent) {
     const dt = Math.max(n.down - t, t - n.leave, 0)
-    if (dt > 0.26) continue
+    if (dt > 0.16) continue
     const i = n.finger - 1
     const root = digits[i].joints[0].clone().applyQuaternion(q)
     const point = new Vector3(
@@ -214,9 +224,9 @@ function steer(part: Part, t: number): Guide {
       surface(n.dark, n.touchZ, depression(n, t)) + digits[i].radius,
       n.touchZ,
     ).sub(root)
-    const far = digits[i].reach * (i === 0 ? 0.95 : 0.939) + dt * (143 + 4250 * dt)
-    const near = digits[i].reach * (i === 0 ? 0.684 : 0.49) - dt * 180
-    anchors.push({ point, far, near, weight: smoother(1 - dt / 0.26) })
+    const far = digits[i].reach * (i === 0 ? 0.95 : 0.939) + dt * (260 + 8500 * dt)
+    const near = digits[i].reach * (i === 0 ? 0.684 : 0.49) - dt * 260
+    anchors.push({ point, far, near, weight: smoother(1 - dt / 0.16) })
   }
   const v = new Vector3()
   for (let round = 0; round < 6; round++) {
@@ -230,8 +240,8 @@ function steer(part: Part, t: number): Guide {
         origin.addScaledVector(v, (weight * (n - far)) / n)
         origin.y = Math.max(36.5, origin.y)
       } else if (n < near) {
-        // Relieve a cramped knuckle gently back in +Z (never deeper into the keys) and mildly in Y.
-        v.y *= 0.28
+        // Relieve a cramped knuckle gently back in +Z (never lifting high into upright posts).
+        v.y *= 0.14
         if (v.z > 0) v.z = -v.z * 0.5
         origin.addScaledVector(v, (weight * 0.75 * (n - near)) / n)
         origin.y = Math.max(36.5, origin.y)
@@ -242,7 +252,7 @@ function steer(part: Part, t: number): Guide {
 }
 
 /** The largest slope of the line from the knuckle to the pad: its height for each unit of length. */
-const STEEP = 0.95
+const STEEP = 0.85
 
 /**
  * Move the pads on the white keys to a natural depth below the knuckles.
@@ -351,7 +361,7 @@ function avoid(tips: Tip[], joints: Vector3[][]) {
   const a = new Vector3(),
     b = new Vector3(),
     delta = new Vector3(),
-    best = new Vector3()
+    accum = new Vector3()
   const freedom = tips.map((p) => ease((1 - p.pin) * 5.6))
   for (let round = 0; round < 4; round++) {
     let changed = false
@@ -363,7 +373,10 @@ function avoid(tips: Tip[], joints: Vector3[][]) {
       for (let j = i + 1; j < 5; j++) {
         const total = freedom[i] + freedom[j]
         if (total < 0.001) continue
-        let largest = 0
+        // Smoothly blend all penetrating segment pairs instead of hard-argmax flipping.
+        accum.set(0, 0, 0)
+        let weightSum = 0
+        let maxPen = 0
         for (let s = 2; s <= 6; s++) {
           const u = s >> 1
           a.copy(joints[i][u])
@@ -376,18 +389,25 @@ function avoid(tips: Tip[], joints: Vector3[][]) {
             delta.subVectors(b, a)
             const radius = ra + (j === 4 ? 7.5 : 8.68) - (r - 2) * 0.35
             const dsq = delta.lengthSq()
-            if (dsq > radius * radius) continue
+            if (dsq >= radius * radius) continue
             const len = Math.sqrt(dsq)
-            if (radius - len <= largest) continue
-            largest = radius - len
+            const pen = radius - len
+            if (pen > maxPen) maxPen = pen
             if (len < 0.01) delta.set(1, 0, 0)
-            best.copy(delta).normalize()
+            else delta.divideScalar(len)
+            const w = pen * ease(pen / 2.2)
+            accum.addScaledVector(delta, w)
+            weightSum += w
           }
         }
-        if (largest < 0.01) continue
-        const strength = Math.min(5, largest * 0.79) / Math.max(1, total)
-        offsets[i].addScaledVector(best, -strength * freedom[i])
-        offsets[j].addScaledVector(best, strength * freedom[j])
+        if (maxPen < 0.01 || weightSum < 1e-6) continue
+        accum.divideScalar(weightSum)
+        const dirLen = accum.length()
+        if (dirLen < 1e-6) continue
+        accum.divideScalar(dirLen)
+        const strength = (Math.min(5, maxPen * 0.79) * ease(maxPen / 1.5)) / Math.max(1, total)
+        offsets[i].addScaledVector(accum, -strength * freedom[i])
+        offsets[j].addScaledVector(accum, strength * freedom[j])
         changed = true
       }
     }
@@ -409,12 +429,14 @@ function rotation(w: Guide, out = new Quaternion()) {
 }
 
 function reach(origin: Vector3, roots: Vector3[], tips: Tip[]) {
-  // Project the active knuckles onto the reachable side of each contact.
-  for (let round = 0; round < 8; round++) {
+  // Project the active knuckles onto the reachable side of each contact continuously
+  // (avoiding boolean touch discontinuities so releasing/approaching fingers glide smoothly).
+  for (let round = 0; round < 12; round++) {
     for (let j = 0; j < 5; j++) {
       const i = round % 2 === 0 ? j : 4 - j
       const tip = tips[i]
-      if (tip.pin < 0.45 || (round > 3 && !tip.touch)) continue
+      const w = round < 4 ? tip.pin ** 16 : tip.pin ** 128
+      if (w < 1e-4) continue
       reachDelta.subVectors(tip.pos, roots[i]).sub(origin)
       const n = reachDelta.length()
       const d = digits[i].reach
@@ -423,11 +445,11 @@ function reach(origin: Vector3, roots: Vector3[], tips: Tip[]) {
       const over = n - limit(n, d * near, d * 0.993)
       if (Math.abs(over) > 0.0) {
         if (over < 0) {
-          reachDelta.y *= 0.35
+          reachDelta.y *= 0.28
           // Never push a cramped wrist deeper into the keyboard (-Z); back it out (+Z) instead.
           if (reachDelta.z > 0) reachDelta.z = -reachDelta.z * 0.5
         }
-        origin.addScaledVector(reachDelta, (tip.pin ** 8 * over) / n)
+        origin.addScaledVector(reachDelta, (w * over) / n)
         origin.y = Math.max(origin.y, 33.2)
       }
     }
@@ -448,8 +470,8 @@ function avoidHands(
   if (Math.abs(leftOrigin.z - rightOrigin.z) > 190) return
   if (Math.abs(leftOrigin.y - rightOrigin.y) > 120) return
 
-  const freeL = leftTips.map((p) => (p.touch ? 0 : ease((1 - p.pin) * 4.5)))
-  const freeR = rightTips.map((p) => (p.touch ? 0 : ease((1 - p.pin) * 4.5)))
+  const freeL = leftTips.map((p) => (p.touch ? 0 : ease((1 - p.pin) * 8.5)))
+  const freeR = rightTips.map((p) => (p.touch ? 0 : ease((1 - p.pin) * 8.5)))
   const anyFree = freeL.some((v) => v > 0.001) || freeR.some((v) => v > 0.001)
   if (!anyFree) return
 
@@ -497,7 +519,7 @@ function avoidHands(
             if (r % 2) b.lerp(rightJoints[j][v + 1], 0.5)
             const rb = (j === 0 ? 12.2 : 9.4) - (r - 1) * 0.35
             delta.subVectors(b, a)
-            const radius = ra + rb + 2.5
+            const radius = ra + rb + (i === 0 && j === 0 ? 5.5 : i === 0 || j === 0 ? 3.8 : 2.5)
             const dsq = delta.lengthSq()
             if (dsq > radius * radius) continue
             const len = Math.sqrt(dsq)
@@ -527,7 +549,7 @@ function avoidHands(
           }
         }
         if (largest < 0.05) continue
-        const strength = Math.min(10, largest * 0.85) / Math.max(0.6, total)
+        const strength = Math.min(12, largest * 0.92) / Math.max(0.5, total)
         // Convert world push (-dir for left, +dir for right) into each hand's local frame.
         if (freeL[i] > 0.001) {
           const w = strength * freeL[i]
@@ -631,6 +653,7 @@ function intentPair(
   rightPart: Part,
   rightWrist: Guide,
 ): [Targets, Targets] {
+  const relaxedTarget = new Vector3()
   const build = (part: Part, wrist: Guide) => {
     const q = rotation(wrist)
     const origin = wrist.position.clone()
@@ -670,6 +693,18 @@ function intentPair(
           tip.pos.y,
           mix(tip.pos.y, clearance, ease((-tip.pos.z - 48) / 10) * ease((1 - tip.pin) * 5)),
         )
+      // Gently quiet unassigned/approaching digits toward the wrist-carried relaxed curved formation.
+      const freeX = start.x + [-34, -6, 0.7, 4, 10][i] + wrist.yaw * fingerZ[i] * 0.35
+      const relaxedY = limit(
+        fingerY[i] + wrist.idle * 10 + wrist.leap + limit(wrist.position.y - 51, -3, 4),
+        floor,
+        ceiling,
+      )
+      const rx = freeX - start.x,
+        ry = relaxedY - start.y
+      const relaxedZ = start.z - Math.sqrt(Math.max(l * l - rx * rx - ry * ry, 0.07 * l * l))
+      relaxedTarget.set(freeX, Math.max(relaxedY, relaxedZ < -48 ? clearance : relaxedY), relaxedZ)
+      quietFreeTarget(tip.pos, tip.pos, relaxedTarget, tip.pin, floor, 14, 1.5)
     }
     openHand(tips)
     for (let i = 0; i < 5; i++) joints[i][0].copy(origin).add(roots[i])
@@ -702,7 +737,8 @@ class Gesture {
       origin: new Vector3(),
       pads: digits.map(() => new Vector3()),
     }))
-    let total = 0
+    let totalOrigin = 0
+    let totalPads = 0
     for (let i = first; i < first + 12; i++) {
       let pose = this.cache.get(i)
       if (!pose) {
@@ -710,18 +746,21 @@ class Gesture {
         if (this.cache.size >= 96) this.cache.delete(this.cache.keys().next().value!)
         this.cache.set(i, pose)
       }
-      const weight = Math.exp(-(((i - center) / 1.99) ** 2))
-      total += weight
+      const d = i - center
+      const wOrigin = Math.exp(-((d / 1.6) ** 2))
+      const wPads = Math.exp(-((d / 2.25) ** 2))
+      totalOrigin += wOrigin
+      totalPads += wPads
       for (let k = 0; k < 2; k++) {
         const sample = pose[k]
         const out = result[k]
-        out.origin.addScaledVector(sample.origin, weight)
-        for (let f = 0; f < 5; f++) out.pads[f].addScaledVector(sample.pads[f], weight)
+        out.origin.addScaledVector(sample.origin, wOrigin)
+        for (let f = 0; f < 5; f++) out.pads[f].addScaledVector(sample.pads[f], wPads)
       }
     }
     for (const out of result) {
-      out.origin.divideScalar(total)
-      for (const p of out.pads) p.divideScalar(total)
+      out.origin.divideScalar(totalOrigin)
+      for (const p of out.pads) p.divideScalar(totalPads)
     }
     return result
   }
@@ -745,7 +784,7 @@ export class HandPose {
     for (let i = 0; i < 5; i++) {
       const tip = tips[i]
       if (tip.pin === 1) continue
-      const free = ease((1 - tip.pin) * 9)
+      const free = ease((1 - tip.pin) * 4.5)
       const p = tip.pos.lerp(path.pads[i], free)
       if (tip.event && !tip.event.dark && i > 0) {
         // Lift clear of the raised keys before moving deeper into the action.
@@ -946,8 +985,8 @@ export class Performer {
   constructor(notes: Strike[], onKeys = false) {
     this.parts = [new Part(notes, 'left', onKeys), new Part(notes, 'right', onKeys)]
     for (const part of this.parts) {
-      settle(part)
       part.calibrate((t) => steer(part, t).position)
+      settle(part)
     }
     this.paths = this.parts.map((p) => new Path(p))
     this.gesture = new Gesture((t) => {

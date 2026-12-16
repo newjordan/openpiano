@@ -25,11 +25,18 @@ const MIME_TYPES: Record<string, string> = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.avif': 'image/avif',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
   '.flac': 'audio/flac',
   '.mid': 'audio/midi',
   '.midi': 'audio/midi',
@@ -38,6 +45,9 @@ const MIME_TYPES: Record<string, string> = {
   '.md': 'text/markdown; charset=utf-8',
   '.dat': 'application/octet-stream',
 }
+
+const IMMUTABLE_STATIC_RE =
+  /^\/(assets\/.*|music\/grand\/.*\.flac|music\/classics\/.*\.mid|stage\/.*\.(webp|dat)|.*\.wasm)$/
 
 interface ConnectedTab {
   socket: WebSocket
@@ -655,11 +665,24 @@ export class BridgeHub implements BridgeExecutor {
         sendJson(res, 404, { error: 'File not found.' })
         return
       }
-      const mime = MIME_TYPES[extname(filePath).toLowerCase()] ?? 'application/octet-stream'
-      res.writeHead(200, {
+      const ext = extname(filePath).toLowerCase()
+      const mime = MIME_TYPES[ext] ?? 'application/octet-stream'
+      const headers: Record<string, string | number> = {
         'content-type': mime,
         'content-length': finalStat.size,
-      })
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'strict-origin-when-cross-origin',
+        'cache-control': IMMUTABLE_STATIC_RE.test(decoded)
+          ? 'public, max-age=31536000, immutable'
+          : ext === '.html'
+            ? 'no-cache'
+            : 'public, max-age=3600',
+      }
+      if (ext === '.html') {
+        headers['cross-origin-opener-policy'] = 'same-origin'
+        headers['cross-origin-embedder-policy'] = 'credentialless'
+      }
+      res.writeHead(200, headers)
       if (headOnly) {
         res.end()
         return
