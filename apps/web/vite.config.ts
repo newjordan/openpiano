@@ -30,6 +30,9 @@ function previewServingHeaders(): Plugin {
         if (PREVIEW_IMMUTABLE_RE.test(pathname)) {
           res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
           res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+          if (ext === '.js' || ext === '.mjs') {
+            res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless')
+          }
         } else if (!ext || ext === '.html') {
           res.setHeader('Cache-Control', 'no-cache')
           res.setHeader('Cross-Origin-Opener-Policy', 'same-origin')

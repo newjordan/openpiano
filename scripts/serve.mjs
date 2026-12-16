@@ -144,6 +144,9 @@ function buildHeaders(pathname, ext, stat) {
   } else if (isImmutable) {
     headers['cache-control'] = 'public, max-age=31536000, immutable'
     headers['cross-origin-resource-policy'] = 'same-origin'
+    if (ext === '.js' || ext === '.mjs') {
+      headers['cross-origin-embedder-policy'] = 'credentialless'
+    }
     if (COMPRESSIBLE.has(ext)) headers.vary = 'Accept-Encoding'
   } else if (PUBLIC_CARD_RE.test(pathname)) {
     headers['cache-control'] = 'public, max-age=3600'
