@@ -1,4 +1,11 @@
 export { Action, ease, prepare, pulse } from './action'
+export {
+  anatomicalFlexRatio,
+  brakedPhase,
+  naturalWhiteKeyDepth,
+  quietFreeTarget,
+  tangentLift,
+} from './composure'
 export { clonePoseSnapshot, createPoseSnapshot, HandPose, Performer } from './performer'
 export type { PoseSnapshot } from './performer'
 export { Director, labels } from './director'

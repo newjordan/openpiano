@@ -14,6 +14,7 @@ import {
   surface,
 } from './action'
 import type { Strike } from './action'
+import { anatomicalFlexRatio, brakedPhase, naturalWhiteKeyDepth, tangentLift } from './composure'
 
 const digits = skeleton.map((points, i) => {
   const joints = points.map((p) => new Vector3(...p))
@@ -45,12 +46,7 @@ function goal(t: number, part: Part, i: number, wrist: Guide, base: Quaternion):
   const prev = notes[index - 1],
     next = notes[index]
   const neutral = new Vector3(home[i], 0, fingerZ[i]).applyQuaternion(base).add(wrist.position)
-  neutral.y =
-    fingerY[i] +
-    wrist.idle * 10 +
-    wrist.leap +
-    limit(wrist.position.y - 51, -3, 4) +
-    1.25 * Math.sin(t * 3.3 + i * 0.82)
+  neutral.y = fingerY[i] + wrist.idle * 10 + wrist.leap + limit(wrist.position.y - 51, -3, 4)
   const a = prev ? t - prev.leave : Infinity
   const b = next ? next.down - t : Infinity
   const d = digits[i]
@@ -62,19 +58,21 @@ function goal(t: number, part: Part, i: number, wrist: Guide, base: Quaternion):
   }
 
   // Let the finger leave the old key before its pad moves sideways.
+  // Use C² minimum-jerk transfer and tangent-landing vertical lift (zero
+  // vertical velocity at takeoff and landing) to eliminate contact slap.
   if (prev && next && a + b < 0.39 && (prev.pitch !== next.pitch || a + b < 0.255)) {
     const phase = a / (a + b)
-    const lift = Math.sin(Math.PI * phase)
-    const p = exact(prev).lerp(exact(next), ease(phase))
+    const lift = tangentLift(phase)
+    const p = exact(prev).lerp(exact(next), brakedPhase(phase))
     if (prev.pitch === next.pitch) {
       // Stay over the key while it resets. The pad rises a few millimetres
       // above the moving keytop, then presses through the next attack.
-      p.y += Math.min(5, (a + b) * 26) * lift * lift
+      p.y += Math.min(5, (a + b) * 26) * lift
       return { pos: p, pin: 1, event: a < b ? prev : next, touch: false }
     }
     const leap = Math.min(11, Math.abs(prev.x - next.x) * 0.083)
     const pass =
-      i === 0 && (prev.dark || next.dark) ? ease((Math.abs(prev.x - next.x) - 24) / 46) : 0
+      i === 0 && (prev.dark || next.dark) ? brakedPhase((Math.abs(prev.x - next.x) - 24) / 46) : 0
     p.z += pass * (prev.dark && next.dark ? 33 : 18) * lift
     p.y += lift * (Math.min(11, (a + b) * 85) + leap + 0.31 * wrist.leap) * (1 - pass * 0.74)
     return { pos: p, pin: 1 - 0.22 * lift, event: a < b ? prev : next, touch: false }
@@ -89,10 +87,10 @@ function goal(t: number, part: Part, i: number, wrist: Guide, base: Quaternion):
       (a + b) * (left ? 0.42 : 0.58),
       (left ? 0.177 : 0.215) + limit(distance * 0.00051, 0, 0.12),
     )
-  const weight = 1 - ease(time)
+  const weight = 1 - brakedPhase(time)
   if (weight <= 0) return { pos: neutral, pin: 0, touch: false }
   const p = neutral.lerp(exact(n), weight)
-  p.y += (4.9 + Math.min(13, distance * 0.12)) * Math.sin(Math.PI * time)
+  p.y += (4.9 + Math.min(13, distance * 0.12)) * tangentLift(time)
   return { pos: p, pin: weight, event: n, touch: false }
 }
 
@@ -150,9 +148,9 @@ function boneMatrix(out: Matrix4, source: Vector3, target: Vector3, q: Quaternio
 
 // The distal joint follows the middle joint. Solve the flexion from the
 // wrist-to-pad constraint. All transformations keep the phalanx lengths.
-function flex(length: number[], distance: number, thumb: boolean) {
+function flex(length: number[], distance: number, thumb: boolean, contactPin = 0) {
   const [a, b, c] = length
-  const ratio = thumb ? 0.47 : 0.35
+  const ratio = anatomicalFlexRatio(thumb, contactPin)
   let lo = 0,
     hi = thumb ? 1.42 : 1.94
   const r = distance * distance - a * a - b * b - c * c
@@ -244,7 +242,7 @@ function steer(part: Part, t: number): Guide {
 }
 
 /** The largest slope of the line from the knuckle to the pad: its height for each unit of length. */
-const STEEP = 1.15
+const STEEP = 0.95
 
 /**
  * Move the pads on the white keys to a natural depth below the knuckles.
@@ -267,17 +265,21 @@ function settle(part: Part) {
       root.copy(d.joints[0]).applyQuaternion(rotation(wrist)).add(wrist.position)
       knuckle.addScaledVector(root, 0.5)
     }
-    // A finger that stretches to the side has less length for the depth.
-    const height = knuckle.y - d.radius
-    const used = height * height + (n.x * part.side - knuckle.x) ** 2
-    const length = (share: number) => Math.sqrt(Math.max(0, (d.reach * share) ** 2 - used))
-    const upright = Math.sqrt(Math.max(0, (height / STEEP) ** 2 - (used - height * height)))
-    const depth = Math.min(upright, length(0.93))
-    // A finger that points to the side cannot go between the black keys: its last joint
-    // would cross the adjacent black key. Keep its pad in front of them.
-    const sideways = Math.abs(n.x * part.side - knuckle.x)
-    const deepest = mix(112, 48, ease((sideways - 14) / 18))
-    part.place(n, limit(depth - knuckle.z, -n.touchZ, Math.max(-n.touchZ, deepest)))
+    // Place the white-key pad at a natural depth below the knuckle to prevent
+    // upright "post" fingers and reversed fingers while respecting adjacent black keys.
+    part.place(
+      n,
+      naturalWhiteKeyDepth(
+        knuckle.y,
+        knuckle.z,
+        knuckle.x,
+        n.x * part.side,
+        d.reach,
+        d.radius,
+        n.touchZ,
+        STEEP,
+      ),
+    )
   }
 }
 
@@ -335,7 +337,7 @@ function trace(i: number, tip: Tip, points: Vector3[]) {
     traceUp.z += curl * 0.76
   }
   traceUp.addScaledVector(traceDir, -traceUp.dot(traceDir)).normalize()
-  const bend = flex(d.length, distance, i === 0)
+  const bend = flex(d.length, distance, i === 0, tip.pin)
   for (let j = 0; j < 3; j++) {
     points[j + 1]
       .copy(points[j])
@@ -631,7 +633,6 @@ function intentPair(
 ): [Targets, Targets] {
   const build = (part: Part, wrist: Guide) => {
     const q = rotation(wrist)
-    const side = part.side
     const origin = wrist.position.clone()
     const tips = digits.map((_, i) => goal(t, part, i, wrist, q))
     const roots = digits.map((d) => d.joints[0].clone().applyQuaternion(q))
@@ -662,8 +663,8 @@ function intentPair(
         y = tip.pos.y - start.y
       const forward = Math.sqrt(Math.max(l * l - x * x - y * y, 0.07 * l * l))
       const relax = 1 - tip.pin
-      tip.pos.z = mix(tip.pos.z, start.z - forward, ease(relax))
-      const clearance = 23.85 + 2.25 * Math.sin(t * 2.2 + side + i * 0.93) + 0.52 * wrist.leap
+      tip.pos.z = mix(tip.pos.z, start.z - forward, brakedPhase(relax))
+      const clearance = 23.85 + 0.52 * wrist.leap
       if (tip.pos.z < -48)
         tip.pos.y = Math.max(
           tip.pos.y,
